@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Run tests
+        run: npm test --silent
+
+  deploy:
+    name: Deploy (CDK)
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Build web and api artifacts
+        run: |
+          npm --workspace=apps/web run build
+          npm --workspace=apps/api run build
+
+      - name: Install infra deps
+        working-directory: infra
+        run: npm ci
+
+      - name: Run CDK diff and upload artifact
+        working-directory: infra
+        env:
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          npx cdk --version
+          npx cdk diff --no-color > cdk-diff.txt || true
+      - name: Upload diff artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cdk-diff
+          path: infra/cdk-diff.txt
+
+  deploy:
+    name: Deploy (CDK) - Requires approval
+    runs-on: ubuntu-latest
+    needs: deploy
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Build web and api artifacts
+        run: |
+          npm --workspace=apps/web run build
+          npm --workspace=apps/api run build
+
+      - name: Install infra deps
+        working-directory: infra
+        run: npm ci
+
+      - name: CDK Deploy
+        working-directory: infra
+        env:
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+        run: npx cdk deploy
